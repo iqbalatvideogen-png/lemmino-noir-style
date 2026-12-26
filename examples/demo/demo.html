@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo: The Empty Ship (noir dossier documentary)</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; max-width: 100vw; max-height: 100vh; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/*
+  Demo film, 42 s, 30 fps, 16:9 (9:16 letterboxes the same design). Pure Canvas2D, deterministic, no network.
+    1  0.0-5.6   Cold open: a light finds a typed case summary; title "THE EMPTY SHIP" develops.
+    2  5.6-15.4  Survey plan: New York to the Azores (logged track), last log entry 25 Nov, found 4 Dec. Camera pushes in.
+    3 15.4-25.6  Evidence board: log slate, cargo, lifeboat, sextant. Red thread joins what was missing. 1,701 barrels, 9 empty.
+    4 25.6-33.4  Hull cross-section: about 3.5 ft of water in the hold, sounding rod. She was still seaworthy.
+    5 33.4-42.0  Mount: "The ship was found. The ten people aboard never were."
+  Facts (well established; e.g. the 1873 Gibraltar salvage hearing and standard histories): left New York 7 Nov 1872 for Genoa;
+  last slate entry 25 Nov near Santa Maria, Azores; found 4 Dec 1872 by the Dei Gratia between the Azores and Portugal; yawl,
+  sextant, chronometer missing; 1,701 barrels of alcohol, 9 found empty at unloading; about 3.5 ft of water in the hold;
+  ample food and water; ten aboard, never found. No people are shown; the case summary is written for the film and says so.
+*/
+const Q = new URLSearchParams(location.search);
+const P = Q.get('aspect') === '9:16';
+const CW = P ? 1080 : 1920, CH = P ? 1920 : 1080, FPS = 30, DURATION = 42;
+const W = 1920, H = 1080, GS = CW / 1920, GOY = (CH - 1080 * GS) / 2;   // design space 1920x1080
+const SAFE = { l: 96, r: 1824, t: 72, b: 988 };
+const cv = document.getElementById('stage'); cv.width = CW; cv.height = CH; const ctx = cv.getContext('2d');
+const C = { field: '#101010', paper: '#EAE9E5', red: '#D83D43', cyan: '#98B7BA', amber: '#C7AD79', ink: '#1A1A1A' };
+const THIN = "'Inter', 'Helvetica Neue', 'Liberation Sans', Arial, sans-serif";
+const SERIF = "'Cormorant Garamond', 'EB Garamond', Georgia, serif";
+const TYPE = "'Special Elite', 'Courier Prime', 'Nimbus Mono PS', 'Courier New', 'Liberation Mono', monospace";
+
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function makeNoise(seed) { const r = mulberry32(seed), perm = [...Array(256).keys()]; for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; } const p = new Uint8Array(512); for (let i = 0; i < 512; i++) p[i] = perm[i & 255]; const g = new Float32Array(256); for (let i = 0; i < 256; i++) g[i] = r();
+  return (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf); const a = g[p[(xi & 255) + p[yi & 255]]], b = g[p[((xi + 1) & 255) + p[yi & 255]]], c = g[p[(xi & 255) + p[(yi + 1) & 255]]], d = g[p[((xi + 1) & 255) + p[(yi + 1) & 255]]]; return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; }; }
+const N1 = makeNoise(17);
+function fbm(n, x, y, o = 4) { let s = 0, a = 0.5, f = 1; for (let i = 0; i < o; i++) { s += a * n(x * f, y * f); f *= 2.1; a *= 0.5; } return s / (1 - Math.pow(0.5, o)); }
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), lerp = (a, b, k) => a + (b - a) * k, seg = (t, a, b) => clamp((t - a) / (b - a));
+const eio = k => k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2, eo = k => 1 - Math.pow(1 - k, 3), sine = k => 0.5 - 0.5 * Math.cos(Math.PI * k);
+function mk(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+let TEXTS = [];
+function text(s, x, y, font, color, align = 'left', alpha = 1, spacing = 0) {
+  if (alpha <= 0.01 || !s) return 0;
+  ctx.save(); ctx.globalAlpha *= alpha; ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align;
+  if (spacing) ctx.letterSpacing = spacing + 'px';
+  ctx.fillText(s, x, y);
+  const m = ctx.measureText(s), w = m.width, a = m.actualBoundingBoxAscent || 20, d = m.actualBoundingBoxDescent || 4, x0 = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+  if (ctx.globalAlpha > 0.45) { const T = ctx.getTransform(); const pts = [[x0, y - a], [x0 + w, y - a], [x0, y + d], [x0 + w, y + d]].map(([px, py]) => [T.a * px + T.c * py + T.e, T.b * px + T.d * py + T.f]); const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]); TEXTS.push({ text: s, x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }); }
+  ctx.restore(); return w;
+}
+
+// ---------- baked plates ----------
+let PAPER, BOARD, GRAIN = [], DUST = [];
+function bakePaper(w, h, seed) {
+  const c = mk(w, h), g = c.getContext('2d'), id = g.createImageData(w, h), r = mulberry32(seed), n = makeNoise(seed);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, edge = Math.min(x, y, w - x, h - y) / 40, v = 222 + (fbm(n, x / 90, y / 90) - 0.5) * 34 - (1 - clamp(edge)) * 26 + (r() - 0.5) * 12; id.data[i] = v; id.data[i + 1] = v * 0.985; id.data[i + 2] = v * 0.95; id.data[i + 3] = 255; }
+  g.putImageData(id, 0, 0);
+  for (let i = 0; i < 9; i++) { g.fillStyle = `rgba(120,95,60,${0.03 + r() * 0.05})`; g.beginPath(); g.arc(r() * w, r() * h, 20 + r() * 90, 0, 7); g.fill(); }
+  return c;
+}
+function bakeBoard() {
+  const w = 1400, h = 1400, c = mk(w, h), g = c.getContext('2d'), id = g.createImageData(w, h), r = mulberry32(5);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, v = 30 + (fbm(N1, x / 60, y / 60) - 0.5) * 16 + (r() - 0.5) * 14; id.data[i] = v * 1.02; id.data[i + 1] = v; id.data[i + 2] = v * 0.96; id.data[i + 3] = 255; }
+  g.putImageData(id, 0, 0); BOARD = c;
+}
+function bakeFx() {
+  for (let k = 0; k < 8; k++) { const c = mk(420, 420), g = c.getContext('2d'), id = g.createImageData(420, 420), r = mulberry32(300 + k); for (let i = 0; i < id.data.length; i += 4) { const v = r() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 34; } g.putImageData(id, 0, 0); GRAIN.push(c); }
+  const r = mulberry32(99); for (let i = 0; i < 70; i++) DUST.push([r(), r(), 0.5 + r() * 2.2, r()]);
+}
+// ---------- helpers ----------
+function lightPool(x, y, r, a) { const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, `rgba(255,246,228,${a})`); g.addColorStop(1, 'rgba(255,246,228,0)'); ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+function darkness(x, y, r, a = 0.92) { const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${a})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+function card(img, x, y, w, rot, k, label) {
+  if (k <= 0) return; const h = w * img.height / img.width, pad = w * 0.06;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.globalAlpha = clamp(k * 2);
+  ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 30; ctx.shadowOffsetX = 10; ctx.shadowOffsetY = 18;
+  ctx.fillStyle = '#E2E0DA'; ctx.fillRect(-w / 2 - pad, -h / 2 - pad, w + pad * 2, h + pad * 4.2); ctx.shadowColor = 'transparent';
+  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  text(label, -w / 2, h / 2 + pad * 2.6, `400 ${Math.round(w * 0.085)}px ${TYPE}`, '#222', 'left');
+  ctx.fillStyle = '#7a1e22'; ctx.beginPath(); ctx.arc(0, -h / 2 - pad * 0.4, 9, 0, 7); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.arc(-3, -h / 2 - pad * 0.4 - 3, 3, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+
+// ---------- exhibits, drawn in code (no photos, no people) ----------
+function slate(g, w, h) {
+  g.fillStyle = '#6b4a2c'; g.fillRect(0, 0, w, h); g.fillStyle = '#2a2d2e'; g.fillRect(16, 16, w - 32, h - 32);
+  const r = mulberry32(31); g.strokeStyle = 'rgba(230,230,220,0.55)'; g.lineWidth = 2;
+  for (let y = 50; y < h - 30; y += 26) { let x = 34; g.beginPath(); g.moveTo(x, y); while (x < w - 40 - r() * 60) { x += 6 + r() * 10; g.lineTo(x, y + (r() - 0.5) * 6); } g.stroke(); }
+  g.fillStyle = 'rgba(230,230,220,0.08)'; g.fillRect(16, h * 0.55, w - 32, 40);
+}
+function barrels(g, w, h) {
+  g.fillStyle = '#3a3129'; g.fillRect(0, 0, w, h);
+  for (let row = 0; row < 3; row++) for (let i = 0; i < 3; i++) {
+    const x = 26 + i * (w - 52) / 3, y = 24 + row * (h - 40) / 3, bw = (w - 52) / 3 - 10, bh = (h - 40) / 3 - 12;
+    const gr = g.createLinearGradient(x, 0, x + bw, 0); gr.addColorStop(0, '#5a4128'); gr.addColorStop(0.5, '#9a7448'); gr.addColorStop(1, '#4a3420');
+    g.fillStyle = gr; g.beginPath(); g.ellipse(x + bw / 2, y + bh / 2, bw / 2, bh / 2, 0, 0, 7); g.fill();
+    g.strokeStyle = '#1e1a16'; g.lineWidth = 3; g.beginPath(); g.moveTo(x + bw * 0.25, y + bh * 0.08); g.lineTo(x + bw * 0.25, y + bh * 0.92); g.moveTo(x + bw * 0.75, y + bh * 0.08); g.lineTo(x + bw * 0.75, y + bh * 0.92); g.stroke();
+  }
+}
+function davits(g, w, h) {
+  g.fillStyle = '#4d5356'; g.fillRect(0, 0, w, h); g.fillStyle = '#6a7276'; g.fillRect(0, h * 0.62, w, h * 0.38);
+  g.strokeStyle = '#1b1d1e'; g.lineWidth = 6; g.lineCap = 'round';
+  for (const x of [w * 0.28, w * 0.72]) { g.beginPath(); g.moveTo(x, h * 0.62); g.lineTo(x, h * 0.2); g.quadraticCurveTo(x, h * 0.12, x + (x < w / 2 ? -30 : 30), h * 0.14); g.stroke(); }
+  g.lineWidth = 2; g.strokeStyle = '#d8d4c8';
+  for (const x of [w * 0.28 - 30, w * 0.72 + 30]) { g.beginPath(); g.moveTo(x, h * 0.14); g.lineTo(x + (x < w / 2 ? 6 : -6), h * 0.5); g.stroke(); }
+  g.setLineDash([8, 7]); g.strokeStyle = 'rgba(234,233,229,0.8)'; g.beginPath(); g.ellipse(w / 2, h * 0.5, w * 0.36, h * 0.07, 0, 0, 7); g.stroke(); g.setLineDash([]);
+}
+function sextant(g, w, h) {
+  g.fillStyle = '#2e2a26'; g.fillRect(0, 0, w, h);
+  g.setLineDash([7, 6]); g.strokeStyle = 'rgba(234,233,229,0.75)'; g.lineWidth = 2.5;
+  const cx = w / 2, cy = h * 0.2, R = h * 0.62;
+  g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + R * Math.sin(-0.55), cy + R * Math.cos(-0.55)); g.moveTo(cx, cy); g.lineTo(cx + R * Math.sin(0.55), cy + R * Math.cos(0.55)); g.stroke();
+  g.beginPath(); g.arc(cx, cy, R, Math.PI / 2 - 0.55, Math.PI / 2 + 0.55); g.stroke();
+  g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + R * 0.95 * Math.sin(0.15), cy + R * 0.95 * Math.cos(0.15)); g.stroke(); g.setLineDash([]);
+  g.fillStyle = 'rgba(234,233,229,0.5)'; g.beginPath(); g.arc(cx, cy, 8, 0, 7); g.fill();
+}
+let EXH = [];
+function bakeExhibits() { const make = (fn, w = 300, h = 360) => { const c = mk(w, h); fn(c.getContext('2d'), w, h); return c; };
+  EXH = [make(slate, 300, 340), make(barrels, 320, 300), make(davits, 320, 300), make(sextant, 300, 320)]; }
+
+// ---------- simplified North Atlantic (lon, lat), hand-drawn, schematic ----------
+const COASTS = [
+  [[-60, 45.6], [-63.5, 44.6], [-66, 43.9], [-67.5, 44.4], [-70, 43.6], [-70.6, 42.4], [-70, 41.7], [-71.5, 41.4], [-73.9, 40.6], [-74, 39.5], [-75.4, 38.6], [-76, 36.9], [-75.6, 35.3], [-77, 34.4], [-79.2, 33.1], [-81, 31.5]],
+  [[-1.8, 43.4], [-5, 43.5], [-8, 43.7], [-9.3, 43], [-8.8, 41], [-9.5, 38.8], [-8.8, 37.9], [-8.9, 37], [-7.4, 37.2], [-6.3, 36.8], [-5.6, 36.05], [-4.4, 36.7], [-2, 36.8], [-0.4, 38.4], [0.2, 39.5]],
+  [[-5.35, 35.9], [-6, 35.4], [-6.8, 34], [-8.5, 33.3], [-9.6, 30.6], [-9.8, 29.4]]
+];
+const AZORES = [[-31.1, 39.4], [-28.7, 38.55], [-28.1, 38.45], [-27.2, 38.68], [-28.3, 38.75], [-25.5, 37.78], [-25.1, 36.97]];
+const NYC = [-74.0, 40.6], STA_MARIA = [-25.1, 36.97], FOUND = [-17.0, 38.3], GIB = [-5.5, 36.1];
+const ROUTE = [NYC, [-60, 39.6], [-45, 38.4], [-33, 37.4], STA_MARIA];
+let MCAM = { lon: -40, lat: 38, k: 22 };
+const COS38 = Math.cos(38 * Math.PI / 180);
+const mp = (lon, lat) => [W / 2 + (lon - MCAM.lon) * COS38 * MCAM.k, H / 2 - (lat - MCAM.lat) * MCAM.k];
+function mapCam(lt) {
+  const K = [[0, -40, 38.5, 20.5], [2.6, -40, 38.5, 21.5], [5.6, -21, 37.8, 58], [8.6, -21.5, 37.8, 62]];
+  let i = 0; while (i < K.length - 2 && lt > K[i + 1][0]) i++;
+  const a = K[i], b = K[i + 1], u = eio(seg(lt, a[0], b[0]));
+  return { lon: lerp(a[1], b[1], u), lat: lerp(a[2], b[2], u), k: Math.exp(lerp(Math.log(a[3]), Math.log(b[3]), u)) };
+}
+function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return L; }
+function drawPartial(pts, k) { // pts in screen space
+  const L = polyLen(pts) * clamp(k); let left = L; ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); let tip = pts[0];
+  for (let i = 1; i < pts.length && left > 0; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]), f = Math.min(1, left / d); tip = [lerp(pts[i - 1][0], pts[i][0], f), lerp(pts[i - 1][1], pts[i][1], f)]; ctx.lineTo(tip[0], tip[1]); left -= d; }
+  ctx.stroke(); return tip;
+}
+function leader(x, y, lx, ly, s, sub, color, k, align = 'left') {
+  if (k <= 0) return; ctx.save(); ctx.globalAlpha = k; ctx.strokeStyle = 'rgba(234,233,229,0.8)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(lx, ly + 12);
+  const w = 300; ctx.lineTo(align === 'left' ? lx + w : lx - w, ly + 12); ctx.stroke(); ctx.restore();
+  text(s, lx, ly, `400 40px ${TYPE}`, color, align, k);
+  if (sub) text(sub, lx, ly + 52, `300 24px ${THIN}`, 'rgba(234,233,229,0.85)', align, k, 4);
+}
+
+// ---------- shots ----------
+function shotDoc(t) {   // 0 - 5.6: cold open
+  ctx.fillStyle = C.field; ctx.fillRect(0, 0, W, H);
+  const dw = 760, dh = dw * 1.18, push = lerp(1, 1.06, sine(seg(t, 0, 5.6)));
+  const cx = W * 0.7, cy = H * 0.56;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(push, push); ctx.rotate(-0.04);
+  ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 20; ctx.drawImage(PAPER, -dw / 2, -dh / 2, dw, dh); ctx.shadowColor = 'transparent';
+  const fs = 30, lh = fs * 1.7, lines = DOC; let budget = Math.floor(seg(t, 0.3, 3.4) * lines.join('').length);
+  text('CASE SUMMARY', -dw / 2 + 70, -dh / 2 + 100, `400 ${fs}px ${TYPE}`, C.red, 'left', seg(t, 0.15, 0.4));
+  lines.forEach((line, i) => { const n = Math.min(line.length, Math.max(0, budget)); budget -= line.length;
+    text(line.slice(0, n), -dw / 2 + 70, -dh / 2 + 190 + i * lh, `${i === 0 ? 700 : 400} ${fs}px ${TYPE}`, '#1d1d1d', 'left', 0.94); });
+  // the key line gets a red underline once typed
+  const uk = eo(seg(t, 3.5, 4.1)); if (uk > 0) { ctx.font = `400 ${fs}px ${TYPE}`; const w = ctx.measureText(lines[4]).width; ctx.fillStyle = C.red; ctx.fillRect(-dw / 2 + 70, -dh / 2 + 190 + 4 * lh + 10, w * uk, 4); }
+  text('Summary written for this film, not an original document', -dw / 2 + 70, -dh / 2 + 190 + 5 * lh + 30, `italic 400 22px ${SERIF}`, '#444', 'left', seg(t, 1.0, 1.6));
+  ctx.restore();
+  const lx = lerp(-W * 0.2, cx + 60, eo(seg(t, 0, 2.2)));
+  lightPool(lx, cy - 120, 1000, 0.95); darkness(lx, cy - 80, 1250, 0.88);
+  const tk = seg(t, 1.2, 3.2), x = SAFE.l + 10, y = H * 0.42;
+  text('THE EMPTY SHIP', x, y, `200 64px ${THIN}`, C.paper, 'left', tk, lerp(40, 14, eo(tk)));
+  ctx.save(); ctx.fillStyle = C.red; ctx.globalAlpha = tk; ctx.fillRect(x, y + 34, 120 * eo(tk), 4); ctx.restore();
+  text('The Mary Celeste, 1872', x, y + 96, `italic 400 38px ${SERIF}`, 'rgba(234,233,229,0.8)', 'left', seg(t, 2.2, 3.0));
+}
+const DOC = ['NORTH ATLANTIC, 4 DEC 1872', 'A brigantine is sighted', 'under partial sail, steering', 'badly. A boarding party finds', 'no one aboard.'];
+
+function shotMap(t) {   // 5.6 - 15.4: survey plan of the voyage
+  const lt = t - 5.6; MCAM = mapCam(lt); ctx.fillStyle = '#0b0c0d'; ctx.fillRect(0, 0, W, H);
+  // graticule every 5 degrees
+  ctx.strokeStyle = 'rgba(152,183,186,0.2)'; ctx.lineWidth = 1.2;
+  for (let lo = -80; lo <= 5; lo += 5) { const [x] = mp(lo, 0); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let la = 25; la <= 50; la += 5) { const [, y] = mp(0, la); ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // coasts draw in, cyan
+  ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.2; ctx.lineJoin = 'round';
+  COASTS.forEach((c, i) => drawPartial(c.map(p => mp(...p)), eo(seg(lt, 0.0 + i * 0.1, 0.9 + i * 0.1))));
+  AZORES.forEach(([lo, la], i) => { const k = seg(lt, 0.8 + i * 0.05, 1.1 + i * 0.05); if (k <= 0) return; const [x, y] = mp(lo, la); ctx.save(); ctx.globalAlpha = k; ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y, Math.max(3, MCAM.k * 0.18), Math.max(2, MCAM.k * 0.1), -0.3, 0, 7); ctx.stroke(); ctx.restore(); });
+  // planned route (faint) and the logged track (amber)
+  ctx.save(); ctx.strokeStyle = 'rgba(234,233,229,0.28)'; ctx.lineWidth = 2; ctx.setLineDash([4, 10]);
+  drawPartial([mp(...STA_MARIA), mp(-15, 36.6), mp(...GIB)], eo(seg(lt, 1.0, 2.4))); ctx.restore();
+  ctx.save(); ctx.strokeStyle = C.amber; ctx.lineWidth = 4; ctx.setLineDash([16, 10]);
+  const tip = drawPartial(ROUTE.map(p => mp(...p)), eo(seg(lt, 0.9, 4.6))); ctx.restore();
+  const shipK = seg(lt, 0.9, 1.2); if (shipK > 0 && lt < 4.7) { ctx.fillStyle = C.amber; ctx.beginPath(); ctx.arc(tip[0], tip[1], 7, 0, 7); ctx.fill(); }
+  // labels
+  const [nx, ny] = mp(...NYC); leader(nx, ny, nx + 40, ny - 150, '7 NOV 1872', 'NEW YORK, BOUND FOR GENOA', C.amber, seg(lt, 1.0, 1.5) * (1 - seg(lt, 2.6, 3.1)));
+  const [sx, sy] = mp(...STA_MARIA), sk = seg(lt, 4.6, 5.1);
+  if (sk > 0) { ctx.save(); ctx.globalAlpha = sk; ctx.fillStyle = C.amber; ctx.beginPath(); ctx.arc(sx, sy, 9, 0, 7); ctx.fill(); ctx.restore(); }
+  leader(sx, sy, clamp(sx - 120, SAFE.l + 300, SAFE.r), clamp(sy + 150, SAFE.t + 200, 740), '25 NOV, 08:00', 'LAST LOG ENTRY, OFF SANTA MARIA', C.amber, seg(lt, 5.6, 6.1), 'right');
+  // the unknown: dotted red to where she was found
+  const fk = seg(lt, 6.4, 7.6);
+  if (fk > 0) { ctx.save(); ctx.strokeStyle = C.red; ctx.lineWidth = 3; ctx.setLineDash([3, 9]); ctx.lineCap = 'round'; drawPartial([mp(...STA_MARIA), mp(-21, 38.2), mp(...FOUND)], eo(fk)); ctx.restore(); }
+  const [fx, fy] = mp(...FOUND), pk = seg(lt, 7.4, 7.8);
+  if (pk > 0) { const pr = (lt * 0.8) % 1; ctx.save(); ctx.fillStyle = C.red; ctx.beginPath(); ctx.arc(fx, fy, 11, 0, 7); ctx.fill(); ctx.strokeStyle = `rgba(216,61,67,${1 - pr})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(fx, fy, 14 + pr * 60, 0, 7); ctx.stroke(); ctx.restore(); }
+  leader(fx, fy, clamp(fx + 120, SAFE.l, SAFE.r - 320), clamp(fy - 190, SAFE.t + 200, 740), '4 DEC', 'FOUND, NO ONE ABOARD', C.red, seg(lt, 7.6, 8.1));
+  const qx = (sx + fx) / 2, qy = Math.min(sy, fy) - 40; text('?', qx, qy, `300 64px ${THIN}`, C.red, 'center', seg(lt, 7.0, 7.5) * 0.9);
+  text('SCHEMATIC MAP, NOT TO SCALE', SAFE.l, SAFE.t + 50, `300 26px ${THIN}`, 'rgba(152,183,186,0.9)', 'left', seg(lt, 0.2, 0.6), 8);
+  darkness(W / 2, H / 2, Math.max(W, H) * 0.72, 0.6);
+}
+
+function shotBoard(t) { // 15.4 - 25.6: what was missing, what was left
+  const lt = t - 15.4;
+  // camera pans along the board from the left pair to the right pair
+  const pan = eio(seg(lt, 0.4, 7.6)), cam = { x: lerp(90, -90, pan), y: lerp(10, -20, pan), z: lerp(1.03, 1.07, sine(seg(lt, 0, 10.2))) };
+  ctx.save(); ctx.translate(W / 2 + cam.x, H / 2 + cam.y); ctx.scale(cam.z, cam.z);
+  const bs = W * 1.3; ctx.drawImage(BOARD, -bs / 2, -bs / 2, bs, bs);
+  const pos = [[-560, -90], [-190, 60], [190, -110], [560, 40]], rots = [-0.05, 0.035, -0.03, 0.045], ws = 270;
+  const labels = ['LOG SLATE', 'CARGO', 'LIFEBOAT', 'SEXTANT'];
+  pos.forEach(([x, y], i) => card(EXH[i], x, y, ws, rots[i], seg(lt, 0.3 + i * 0.5, 0.8 + i * 0.5), labels[i]));
+  const pins = pos.map(([x, y], i) => { const h = ws * EXH[i].height / EXH[i].width, pad = ws * 0.06; return [x + Math.sin(rots[i]) * (h / 2 + pad * 0.4), y - Math.cos(rots[i]) * (h / 2 + pad * 0.4)]; });
+  // stamps on exhibits: brass for what was found, red for what was missing
+  const stamp = (i, s, col, at, dy = 0) => { const k = seg(lt, at, at + 0.25); if (k <= 0) return; const [x, y] = pos[i]; ctx.save(); ctx.translate(x, y + dy); ctx.rotate(rots[i] - 0.12); const sc = lerp(1.5, 1, eo(k)); ctx.scale(sc, sc);
+    ctx.font = `700 34px ${TYPE}`; const w = ctx.measureText(s).width + 30; ctx.globalAlpha = clamp(k * 2); ctx.fillStyle = 'rgba(16,16,16,0.82)'; ctx.fillRect(-w / 2, -30, w, 46); ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.strokeRect(-w / 2, -30, w, 46); text(s, 0, 4, `700 34px ${TYPE}`, col, 'center'); ctx.restore(); };
+  stamp(0, '25 NOV', C.amber, 2.4, -40);
+  stamp(2, 'MISSING', C.red, 3.6, -10); stamp(3, 'MISSING', C.red, 4.2, -10);
+  // red thread joins the missing items
+  const tk = seg(lt, 4.6, 5.6);
+  if (tk > 0) { ctx.save(); ctx.strokeStyle = C.red; ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 6;
+    const [ax, ay] = pins[2], [bx, by] = pins[3], k = eio(tk), sag = 50; ctx.beginPath(); ctx.moveTo(ax, ay); for (let s = 1; s <= 40 * k; s++) { const f = s / 40; ctx.lineTo(lerp(ax, bx, f), lerp(ay, by, f) + Math.sin(f * Math.PI) * sag); } ctx.stroke(); ctx.restore(); }
+  stamp(1, '1,701 BARRELS', C.amber, 6.6, -20);
+  stamp(1, '9 EMPTY', C.red, 8.0, 80);
+  ctx.restore();
+  const lx = lerp(W * 0.36, W * 0.66, pan); lightPool(lx, H * 0.42, W * 0.7, 0.7); darkness(lx, H * 0.48, W * 0.78, 0.86);
+  // one line under the board per beat
+  text('MISSING: THE LIFEBOAT, THE SEXTANT, THE CHRONOMETER', W / 2, 860, `300 30px ${THIN}`, C.paper, 'center', seg(lt, 5.2, 5.7) * (1 - seg(lt, 6.2, 6.6)), 5);
+  text('LEFT BEHIND: THE CARGO, FOOD AND WATER FOR SIX MONTHS', W / 2, 860, `300 30px ${THIN}`, C.paper, 'center', seg(lt, 6.8, 7.3) * (1 - seg(lt, 9.6, 10.0)), 5);
+}
+
+function shotHull(t) {  // 25.6 - 33.4: the hold
+  const lt = t - 25.6; ctx.fillStyle = '#0b0c0d'; ctx.fillRect(0, 0, W, H);
+  const z = lerp(0.96, 1.08, sine(seg(lt, 0, 7.8))), U = 1;
+  ctx.save(); ctx.translate(W * 0.6, H * 0.52); ctx.scale(z, z);
+  // cross-section of the hull (cyan survey linework)
+  const hull = [[-380, -220], [-372, -60], [-330, 90], [-230, 190], [-80, 240], [80, 240], [230, 190], [330, 90], [372, -60], [380, -220]];
+  ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.6; ctx.lineJoin = 'round';
+  drawPartial(hull, eo(seg(lt, 0.1, 1.3)));
+  const dk = eo(seg(lt, 0.8, 1.5)); ctx.beginPath(); ctx.moveTo(-380, -220); ctx.lineTo(lerp(-380, 380, dk), -220); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-372, -70); ctx.lineTo(lerp(-372, 372, eo(seg(lt, 1.1, 1.8))), -70); ctx.stroke();      // 'tween deck
+  ctx.strokeStyle = 'rgba(152,183,186,0.35)'; ctx.lineWidth = 1.5;                                                        // keel and ribs
+  for (let i = -3; i <= 3; i++) { const k = seg(lt, 1.4 + Math.abs(i) * 0.08, 1.8 + Math.abs(i) * 0.08); if (k <= 0) continue; ctx.beginPath(); ctx.moveTo(i * 100, -70); ctx.lineTo(i * 100, -70 + 300 * k * (1 - Math.abs(i) * 0.12)); ctx.stroke(); }
+  // barrels in the hold (outlines)
+  ctx.strokeStyle = 'rgba(199,173,121,0.6)'; ctx.lineWidth = 2;
+  for (let row = 0; row < 2; row++) for (let i = -4; i <= 4; i++) { const x = i * 62, y = 40 + row * 70; if (Math.abs(x) > 260 - row * 50) continue; const k = seg(lt, 1.8 + (i + 4) * 0.04, 2.2 + (i + 4) * 0.04); if (k <= 0) continue; ctx.globalAlpha = k; ctx.beginPath(); ctx.ellipse(x, y, 28, 32, 0, 0, 7); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  // water in the hold rises to about 3.5 ft (schematic)
+  const wk = eo(seg(lt, 2.4, 3.6)), wl = lerp(240, 150, wk);
+  ctx.save(); ctx.beginPath(); hull.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath(); ctx.clip();
+  ctx.fillStyle = 'rgba(152,183,186,0.22)'; ctx.fillRect(-400, wl, 800, 260); ctx.strokeStyle = C.cyan; ctx.lineWidth = 2; ctx.setLineDash([10, 8]); ctx.beginPath(); ctx.moveTo(-400, wl); ctx.lineTo(400, wl); ctx.stroke(); ctx.restore();
+  // the sounding rod
+  const rk = seg(lt, 3.4, 4.0); if (rk > 0) { ctx.save(); ctx.globalAlpha = rk; ctx.strokeStyle = C.paper; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(300, -300); ctx.lineTo(300, 225); ctx.stroke(); for (let y = 225; y > -300; y -= 30) { ctx.beginPath(); ctx.moveTo(294, y); ctx.lineTo(306, y); ctx.stroke(); } ctx.restore(); }
+  const T = ctx.getTransform(); ctx.restore();
+  const toS = (x, y) => [T.a * x + T.c * y + T.e, T.b * x + T.d * y + T.f];
+  const [wx, wy] = toS(-330, wl);
+  leader(wx, wy, 720, 660, '≈ 3½ FT', 'OF WATER IN THE HOLD', C.cyan, seg(lt, 3.8, 4.3) * (1 - seg(lt, 6.6, 7.0)), 'right');
+  text('SHE WAS STILL SEAWORTHY', SAFE.l, 300, `200 52px ${THIN}`, C.paper, 'left', seg(lt, 5.0, 5.6), 10);
+  text('A salvage crew later sailed her to Gibraltar.', SAFE.l, 368, `italic 400 34px ${SERIF}`, 'rgba(234,233,229,0.8)', 'left', seg(lt, 5.6, 6.2));
+  text('CROSS-SECTION, SCHEMATIC', SAFE.l, SAFE.t + 50, `300 26px ${THIN}`, 'rgba(152,183,186,0.9)', 'left', seg(lt, 0.4, 1.0), 8);
+  darkness(W * 0.55, H / 2, Math.max(W, H) * 0.75, 0.72);
+}
+
+function shotEnd(t) {   // 33.4 - 42: closing mount
+  const lt = t - 33.4; ctx.fillStyle = C.field; ctx.fillRect(0, 0, W, H);
+  const mw = 1240, mh = 600, s = lerp(1.04, 1.0, eo(seg(lt, 0, 4)));
+  ctx.save(); ctx.translate(W / 2, H / 2 - 50); ctx.scale(s, s);
+  ctx.shadowColor = 'rgba(0,0,0,0.9)'; ctx.shadowBlur = 60; ctx.drawImage(PAPER, -mw / 2, -mh / 2, mw, mh); ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(40,40,40,0.25)'; ctx.lineWidth = 2; ctx.strokeRect(-mw / 2 + 36, -mh / 2 + 36, mw - 72, mh - 72);
+  const L = ['The ship was found.', 'The ten people aboard', 'never were.'], fs = 66, lh = fs * 1.35, y0 = -lh - 20;
+  L.forEach((ln, i) => text(ln, 0, y0 + i * lh, `italic 500 ${fs}px ${SERIF}`, i === 2 ? 'rgba(216,61,67,0.9)' : '#1b1b1b', 'center', seg(lt, 0.4 + i * 1.3, 1.0 + i * 1.3)));
+  text('SOURCE: GIBRALTAR SALVAGE HEARING, 1873', 0, mh / 2 - 78, `500 22px ${THIN}`, '#3a3a3a', 'center', seg(lt, 4.4, 5.0), 6);
+  ctx.restore();
+  darkness(W / 2, H / 2, Math.max(W, H) * 0.8, 0.7);
+}
+
+const CUTS = [5.6, 15.4, 25.6, 33.4];   // readcheck samples every 4.2 s from 2.1: keep the black dips off those times
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-6); TEXTS = [];
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CW, CH);
+  const f = Math.floor(t * FPS), weave = [Math.sin(f * 1.7) * 0.6, Math.cos(f * 2.3) * 0.6];
+  ctx.setTransform(GS, 0, 0, GS, weave[0], GOY + weave[1]);
+  if (t < CUTS[0]) shotDoc(t); else if (t < CUTS[1]) shotMap(t); else if (t < CUTS[2]) shotBoard(t); else if (t < CUTS[3]) shotHull(t); else shotEnd(t);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.save(); DUST.forEach(([x, y, r, ph], i) => { const a = 0.18 * Math.max(0, Math.sin(t * 2 + ph * 40 + i)); if (a > 0.02) { ctx.fillStyle = `rgba(230,225,210,${a})`; ctx.beginPath(); ctx.arc((x * CW + t * 9 * (ph - 0.5) + CW) % CW, (y * CH + t * 14) % CH, r, 0, 7); ctx.fill(); } }); ctx.restore();
+  const flick = 0.04 * Math.sin(f * 0.9) * Math.sin(f * 0.37); ctx.fillStyle = `rgba(0,0,0,${0.05 + flick})`; ctx.fillRect(0, 0, CW, CH);
+  ctx.save(); ctx.globalAlpha = 0.7; ctx.globalCompositeOperation = 'overlay'; ctx.fillStyle = ctx.createPattern(GRAIN[f % GRAIN.length], 'repeat'); ctx.fillRect(0, 0, CW, CH); ctx.restore();
+  let dip = 0; for (const c of CUTS) dip = Math.max(dip, 1 - Math.abs(t - c) / 0.2);
+  const fade = Math.max(1 - seg(t, 0, 0.4), seg(t, DURATION - 1.0, DURATION), clamp(dip));
+  if (fade > 0) { ctx.fillStyle = `rgba(0,0,0,${fade})`; ctx.fillRect(0, 0, CW, CH); }
+}
+const ready = (async () => { PAPER = bakePaper(900, 1062, 21); bakeBoard(); bakeFx(); bakeExhibits(); if (document.fonts) await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]); })();
+window.__scene = {
+  duration: DURATION, fps: FPS, width: CW, height: CH, ready, renderAt: t => renderAt(t), texts: t => { renderAt(t); return TEXTS.slice(); },
+  events: [{ t: 0.3, sfx: 'typewriter_run', gain: 0.45 }, { t: 1.2, sfx: 'swell', gain: 0.4 }, { t: 3.5, sfx: 'marker', gain: 0.5 }, { t: 5.6, sfx: 'thud', gain: 0.5 },
+    { t: 6.5, sfx: 'tick', gain: 0.35 }, { t: 10.2, sfx: 'tick', gain: 0.4 }, { t: 12.0, sfx: 'riser', gain: 0.35 }, { t: 13.0, sfx: 'sub_drop', gain: 0.7 },
+    { t: 15.4, sfx: 'thud', gain: 0.5 }, { t: 15.7, sfx: 'paper', gain: 0.4 }, { t: 16.7, sfx: 'paper', gain: 0.4 }, { t: 17.8, sfx: 'stamp', gain: 0.5 },
+    { t: 19.0, sfx: 'stamp', gain: 0.6 }, { t: 19.6, sfx: 'stamp', gain: 0.6 }, { t: 20.0, sfx: 'whoosh', gain: 0.3 }, { t: 22.0, sfx: 'stamp', gain: 0.5 },
+    { t: 23.4, sfx: 'stamp', gain: 0.7 }, { t: 25.6, sfx: 'thud', gain: 0.5 }, { t: 28.0, sfx: 'swell', gain: 0.4 }, { t: 29.0, sfx: 'tick', gain: 0.4 },
+    { t: 30.6, sfx: 'chime', gain: 0.3 }, { t: 33.4, sfx: 'thud', gain: 0.5 }, { t: 35.9, sfx: 'sub_drop', gain: 0.6 }, { t: 36.4, sfx: 'paper', gain: 0.3 }]
+};
+if (!Q.has('capture')) ready.then(() => { const t0 = performance.now(); const loop = now => { renderAt(((now - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>

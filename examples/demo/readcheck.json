@@ -1,0 +1,26 @@
+{
+  "scene": "skills/lemmino-noir-style/examples/demo/demo.html",
+  "passed": true,
+  "aspects": {
+    "16:9": {
+      "passed": true,
+      "duration": 42.0,
+      "samples": [
+        2.1,
+        6.3,
+        10.5,
+        14.7,
+        18.9,
+        23.1,
+        27.3,
+        31.5,
+        35.7,
+        39.9
+      ],
+      "text_boxes_checked": 40,
+      "min_pixel_std": 4.13,
+      "max_motion": 65.155,
+      "issues": []
+    }
+  }
+}
